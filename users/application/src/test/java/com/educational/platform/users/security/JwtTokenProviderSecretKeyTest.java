@@ -4,15 +4,21 @@ import com.educational.platform.security.JwtTokenValidationException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.util.PlaceholderResolutionException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -32,21 +38,44 @@ public class JwtTokenProviderSecretKeyTest {
 
     @Test
     void startup_secretKeyNotConfigured_fails() {
-        contextRunner.run(context -> assertThat(context).hasFailed());
+        contextRunner
+                .withInitializer(context -> {
+                    final var propertySources = context.getEnvironment().getPropertySources();
+                    propertySources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+                    propertySources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+                })
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).rootCause()
+                            .isInstanceOf(PlaceholderResolutionException.class)
+                            .hasMessageContaining("security.jwt.token.secret-key");
+                });
     }
 
     @Test
     void startup_secretKeyTooShort_fails() {
         contextRunner
                 .withPropertyValues("security.jwt.token.secret-key=secret-key")
-                .run(context -> assertThat(context).hasFailed());
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).rootCause()
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("security.jwt.token.secret-key")
+                            .hasMessageContaining("32 bytes");
+                });
     }
 
     @Test
     void startup_secretKeyBlank_fails() {
         contextRunner
                 .withPropertyValues("security.jwt.token.secret-key=   ")
-                .run(context -> assertThat(context).hasFailed());
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).rootCause()
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("security.jwt.token.secret-key")
+                            .hasMessageContaining("32 bytes");
+                });
     }
 
     @Test
@@ -61,6 +90,60 @@ public class JwtTokenProviderSecretKeyTest {
                     assertThat(provider.validateToken(token)).isTrue();
                     assertThat(provider.getUsername(token)).isEqualTo("student");
                 });
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @MethodSource("invalidSecretKeys")
+    void constructor_invalidSecretKey_throwsWithConfigurationGuidance(String secretKey) {
+        final MyUserDetails userDetails = mock(MyUserDetails.class);
+
+        assertThatThrownBy(() -> new JwtTokenProvider(userDetails, 3_600_000, secretKey))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("security.jwt.token.secret-key")
+                .hasMessageContaining("32 bytes");
+    }
+
+    private static Stream<String> invalidSecretKeys() {
+        return Stream.of(
+                " ".repeat(32),
+                "a".repeat(31),
+                "é".repeat(15) + "a"
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("minimumLengthSecretKeys")
+    void createToken_secretKeyIsExactly32Bytes_signsWithConfiguredUtf8Bytes(String secretKey) {
+        final JwtTokenProvider provider = new JwtTokenProvider(mock(MyUserDetails.class), 3_600_000, secretKey);
+        final String token = provider.createToken("student", List.of());
+
+        final var claims = Jwts.parser()
+                .setSigningKey(secretKey.getBytes(StandardCharsets.UTF_8))
+                .parseClaimsJws(token);
+
+        assertThat(claims.getHeader().getAlgorithm()).isEqualTo("HS256");
+        assertThat(claims.getBody().getSubject()).isEqualTo("student");
+    }
+
+    private static Stream<String> minimumLengthSecretKeys() {
+        return Stream.of(
+                "a".repeat(32),
+                "é".repeat(16),
+                " " + "a".repeat(30) + " "
+        );
+    }
+
+    @Test
+    void validateToken_tokenIssuedWithDifferentConfiguredKey_rejected() {
+        final MyUserDetails userDetails = mock(MyUserDetails.class);
+        final JwtTokenProvider issuer = new JwtTokenProvider(userDetails, 3_600_000, "a".repeat(32));
+        final JwtTokenProvider verifier = new JwtTokenProvider(userDetails, 3_600_000, "b".repeat(32));
+        final String token = issuer.createToken("student", List.of());
+
+        assertThat(issuer.validateToken(token)).isTrue();
+        assertThatThrownBy(() -> verifier.validateToken(token))
+                .isInstanceOf(JwtTokenValidationException.class);
     }
 
     @Test
