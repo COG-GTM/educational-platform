@@ -9,14 +9,17 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
+import org.springframework.boot.env.RandomValuePropertySource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.util.PlaceholderResolutionException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -89,6 +92,73 @@ public class JwtTokenProviderSecretKeyTest {
 
                     assertThat(provider.validateToken(token)).isTrue();
                     assertThat(provider.getUsername(token)).isEqualTo("student");
+                });
+    }
+
+    @Test
+    void startup_secretKeyFromEnvironmentVariable_issuesAndValidatesTokens() {
+        // given
+        contextRunner
+                .withInitializer(context -> {
+                    final var propertySources = context.getEnvironment().getPropertySources();
+                    propertySources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+                    propertySources.replace(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                            new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                                    Map.of("SECURITY_JWT_TOKEN_SECRET_KEY", CONFIGURED_KEY)));
+                })
+                .run(context -> {
+                    // when
+                    assertThat(context).hasNotFailed();
+                    final JwtTokenProvider provider = context.getBean(JwtTokenProvider.class);
+                    final String token = provider.createToken("student", List.of());
+
+                    // then
+                    final var claims = Jwts.parser()
+                            .setSigningKey(CONFIGURED_KEY.getBytes(StandardCharsets.UTF_8))
+                            .parseClaimsJws(token);
+                    assertThat(claims.getBody().getSubject()).isEqualTo("student");
+                });
+    }
+
+    @Test
+    void startup_randomValuePlaceholderKeyUsedByTestResources_startsWithIndependentKeys() {
+        // given
+        final ApplicationContextRunner randomKeyRunner = contextRunner
+                .withInitializer(context -> RandomValuePropertySource.addToEnvironment(context.getEnvironment()))
+                .withPropertyValues("security.jwt.token.secret-key=${random.value}${random.value}");
+
+        randomKeyRunner.run(first -> randomKeyRunner.run(second -> {
+            // when
+            assertThat(first).hasNotFailed();
+            assertThat(second).hasNotFailed();
+            final JwtTokenProvider firstProvider = first.getBean(JwtTokenProvider.class);
+            final JwtTokenProvider secondProvider = second.getBean(JwtTokenProvider.class);
+            final String token = firstProvider.createToken("student", List.of());
+
+            // then
+            assertThat(firstProvider.validateToken(token)).isTrue();
+            assertThatThrownBy(() -> secondProvider.validateToken(token))
+                    .isInstanceOf(JwtTokenValidationException.class);
+        }));
+    }
+
+    @Test
+    void startup_expireLengthNotConfigured_keepsOneHourDefault() {
+        // given
+        contextRunner
+                .withPropertyValues("security.jwt.token.secret-key=" + CONFIGURED_KEY)
+                .run(context -> {
+                    final JwtTokenProvider provider = context.getBean(JwtTokenProvider.class);
+
+                    // when
+                    final String token = provider.createToken("student", List.of());
+
+                    // then
+                    final var body = Jwts.parser()
+                            .setSigningKey(CONFIGURED_KEY.getBytes(StandardCharsets.UTF_8))
+                            .parseClaimsJws(token)
+                            .getBody();
+                    assertThat(body.getExpiration().getTime() - body.getIssuedAt().getTime()).isEqualTo(3_600_000L);
                 });
     }
 
