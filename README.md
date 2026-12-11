@@ -377,7 +377,13 @@ Communication between bounded contexts is performed via Spring's `ApplicationEve
 - Download and install Java 21
 
 ### Run application
-`./gradlew bootRun`
+The JWT signing key has no default and must be at least 32 bytes; the application fails to start without it.
+Supply it from your secrets manager, for example:
+
+```shell
+export SECURITY_JWT_TOKEN_SECRET_KEY="$(openssl rand -base64 48)"
+./gradlew bootRun
+```
 
 ### Sign up in educational platform
 ```http
