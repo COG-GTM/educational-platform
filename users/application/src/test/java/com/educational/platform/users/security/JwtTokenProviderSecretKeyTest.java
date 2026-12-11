@@ -146,6 +146,11 @@ public class JwtTokenProviderSecretKeyTest {
     void startup_expireLengthNotConfigured_keepsOneHourDefault() {
         // given
         contextRunner
+                .withInitializer(context -> {
+                    final var propertySources = context.getEnvironment().getPropertySources();
+                    propertySources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+                    propertySources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+                })
                 .withPropertyValues("security.jwt.token.secret-key=" + CONFIGURED_KEY)
                 .run(context -> {
                     final JwtTokenProvider provider = context.getBean(JwtTokenProvider.class);
