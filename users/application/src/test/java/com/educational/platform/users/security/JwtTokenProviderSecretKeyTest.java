@@ -182,6 +182,7 @@ public class JwtTokenProviderSecretKeyTest {
     private static Stream<String> invalidSecretKeys() {
         return Stream.of(
                 " ".repeat(32),
+                "\u2003".repeat(11),
                 "a".repeat(31),
                 "é".repeat(15) + "a"
         );
